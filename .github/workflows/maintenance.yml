@@ -18,9 +18,15 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
-          node-version: '20.x'
+          node-version: '24.24.0'
+
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f
+        with:
+          mode: firewall-free
+          firewall-version: '1.16.1'
       - name: Check for outdated packages
-        run: npm outdated || true
+        run: node scripts/ci/sfw.mjs --allow-outdated npm outdated
 
   security-audit:
     name: Security Audit
@@ -29,12 +35,18 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
-          node-version: '20.x'
+          node-version: '24.24.0'
+
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f
+        with:
+          mode: firewall-free
+          firewall-version: '1.16.1'
       - name: Run security audit
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
-            npm audit --audit-level=high
+            node scripts/ci/sfw.mjs npm ci
+            node scripts/ci/sfw.mjs npm audit --audit-level=high
           else
             echo "No package-lock.json found; skipping npm audit"
           fi

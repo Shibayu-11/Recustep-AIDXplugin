@@ -21,10 +21,16 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
-          node-version: '20.x'
+          node-version: '24.24.0'
+
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f
+        with:
+          mode: firewall-free
+          firewall-version: '1.16.1'
 
       - name: Install dependencies
-        run: npm ci
+        run: node scripts/ci/sfw.mjs npm ci
 
       - name: Verify OpenCode package payload
         run: node tests/scripts/build-opencode.test.js
