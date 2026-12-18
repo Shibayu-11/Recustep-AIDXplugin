@@ -20,7 +20,7 @@ for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, pr
     const line = stripVTControlCharacters(raw);
     // Build tools also print warnings. Identify Socket messages and risk findings.
     const socket = /\bsfw\b|\bsocket(?:dev)?\b/i.test(line);
-    const warning = /\b(?:warn(?:ing)?|alerts?|blocked|denied)\b|⚠/i.test(line);
+    const warning = /\b(?:warn(?:ing)?|alerts?|blocked|denied)\b|\u26A0/i.test(line);
     const risk = /\b(?:malware|malicious)\b/i.test(line);
     if (blocked || !(risk || (socket && warning))) return;
     blocked = true;
