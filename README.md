@@ -140,7 +140,7 @@ Claude Code利用時には access to 47 agents, 200 skills, and 79 legacy comman
 |---------|------|
 | コアエンジン | Anthropic Claude API (claude-sonnet) |
 | 言語 | Python 3.9+ |
-| データ処理 | pandas, openpyxl, pdfplumber |
+| データ処理 | pandas, openpyxl, pdfminer.six |
 | 出力 | Jinja2 (HTML/CSS), Rich (CLI) |
 | PDF解析 | OpenDataLoader PDF (精度0.907) |
 
