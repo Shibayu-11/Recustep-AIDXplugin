@@ -16,10 +16,7 @@ crossterm = "0.28"
 tokio = { version = "1", features = ["full"] }
 
 # State store
-rusqlite = { version = "0.32", features = ["bundled"] }
-
-# Git integration
-git2 = "0.20"
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

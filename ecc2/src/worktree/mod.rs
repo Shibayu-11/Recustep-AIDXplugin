@@ -2539,12 +2539,12 @@ mod tests {
             &["remote", "add", "origin", "git@github.com:example/ecc.git"],
         )?;
 
-        let worktree = WorktreeInfo {
-            path: repo.clone(),
-            branch: "ecc/worker-123".to_string(),
-            base_branch: "main".to_string(),
+        let cfg = Config {
+            worktree_root: root.join("worktrees"),
+            worktree_branch_prefix: "ecc".to_string(),
+            ..Config::default()
         };
-
+        let worktree = create_for_session_in_repo("worker-123", &cfg, &repo)?;
         let url = github_compare_url(&worktree)?.expect("compare url");
         assert_eq!(
             url,
