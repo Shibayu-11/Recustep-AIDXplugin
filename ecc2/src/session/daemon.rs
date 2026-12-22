@@ -504,6 +504,8 @@ mod tests {
     };
     use crate::session::store::DaemonActivity;
     use crate::session::{Session, SessionMetrics, SessionState};
+    use crate::timestamp::UtcTimestamp;
+    use jiff::SignedDuration;
     use std::path::PathBuf;
 
     fn temp_db_path() -> PathBuf {
@@ -511,7 +513,7 @@ mod tests {
     }
 
     fn sample_session(id: &str, state: SessionState, pid: Option<u32>) -> Session {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         Session {
             id: id.to_string(),
             task: "Recover crashed worker".to_string(),
@@ -821,7 +823,7 @@ mod tests {
             auto_dispatch_unread_handoffs: true,
             ..Config::default()
         };
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let activity = DaemonActivity {
             last_dispatch_at: Some(now),
             last_dispatch_routed: 0,
@@ -887,7 +889,7 @@ mod tests {
             auto_dispatch_unread_handoffs: true,
             ..Config::default()
         };
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let activity = DaemonActivity {
             last_dispatch_at: Some(now),
             last_dispatch_routed: 0,
@@ -945,7 +947,7 @@ mod tests {
             auto_dispatch_unread_handoffs: true,
             ..Config::default()
         };
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let activity = DaemonActivity {
             last_dispatch_at: Some(now),
             last_dispatch_routed: 0,
@@ -955,7 +957,7 @@ mod tests {
             last_recovery_dispatch_at: None,
             last_recovery_dispatch_routed: 0,
             last_recovery_dispatch_leads: 0,
-            last_rebalance_at: Some(now - chrono::Duration::seconds(1)),
+            last_rebalance_at: Some(now - SignedDuration::from_secs(1)),
             last_rebalance_rerouted: 0,
             last_rebalance_leads: 1,
             last_auto_merge_at: None,
@@ -1004,7 +1006,7 @@ mod tests {
             auto_dispatch_unread_handoffs: true,
             ..Config::default()
         };
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let activity = DaemonActivity {
             last_dispatch_at: Some(now),
             last_dispatch_routed: 0,
@@ -1014,7 +1016,7 @@ mod tests {
             last_recovery_dispatch_at: None,
             last_recovery_dispatch_routed: 0,
             last_recovery_dispatch_leads: 0,
-            last_rebalance_at: Some(now - chrono::Duration::seconds(1)),
+            last_rebalance_at: Some(now - SignedDuration::from_secs(1)),
             last_rebalance_rerouted: 0,
             last_rebalance_leads: 1,
             last_auto_merge_at: None,
@@ -1063,14 +1065,14 @@ mod tests {
             auto_dispatch_unread_handoffs: true,
             ..Config::default()
         };
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let activity = DaemonActivity {
-            last_dispatch_at: Some(now + chrono::Duration::seconds(2)),
+            last_dispatch_at: Some(now + SignedDuration::from_secs(2)),
             last_dispatch_routed: 2,
             last_dispatch_deferred: 0,
             last_dispatch_leads: 1,
             chronic_saturation_streak: 0,
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             last_recovery_dispatch_leads: 1,
             last_rebalance_at: Some(now),

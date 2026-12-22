@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Local, Timelike};
+use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -108,7 +108,7 @@ impl QuietHoursConfig {
         }
     }
 
-    pub fn is_active(&self, now: DateTime<Local>) -> bool {
+    pub fn is_active(&self, now: DateTime) -> bool {
         if !self.enabled {
             return false;
         }
@@ -149,7 +149,7 @@ impl DesktopNotificationConfig {
         }
     }
 
-    pub fn allows(&self, event: NotificationEvent, now: DateTime<Local>) -> bool {
+    pub fn allows(&self, event: NotificationEvent, now: DateTime) -> bool {
         let config = self.clone().sanitized();
         if !config.enabled || config.quiet_hours.is_active(now) {
             return false;
@@ -262,7 +262,7 @@ impl DesktopNotifier {
     }
 
     pub fn notify(&self, event: NotificationEvent, title: &str, body: &str) -> bool {
-        match self.try_notify(event, title, body, Local::now()) {
+        match self.try_notify(event, title, body, jiff::Zoned::now().datetime()) {
             Ok(sent) => sent,
             Err(error) => {
                 tracing::warn!("Failed to send desktop notification: {error}");
@@ -276,7 +276,7 @@ impl DesktopNotifier {
         event: NotificationEvent,
         title: &str,
         body: &str,
-        now: DateTime<Local>,
+        now: DateTime,
     ) -> Result<bool> {
         if !self.config.allows(event, now) {
             return Ok(false);
@@ -438,7 +438,7 @@ mod tests {
         DesktopNotificationConfig, DesktopNotifier, NotificationEvent, QuietHoursConfig,
         WebhookNotificationConfig, WebhookNotifier, WebhookProvider, WebhookTarget,
     };
-    use chrono::{Local, TimeZone};
+    use jiff::civil::date;
     use serde_json::json;
 
     #[test]
@@ -449,9 +449,9 @@ mod tests {
             end_hour: 8,
         };
 
-        assert!(quiet_hours.is_active(Local.with_ymd_and_hms(2026, 4, 9, 23, 0, 0).unwrap()));
-        assert!(quiet_hours.is_active(Local.with_ymd_and_hms(2026, 4, 9, 7, 0, 0).unwrap()));
-        assert!(!quiet_hours.is_active(Local.with_ymd_and_hms(2026, 4, 9, 14, 0, 0).unwrap()));
+        assert!(quiet_hours.is_active(date(2026, 4, 9).at(23, 0, 0, 0)));
+        assert!(quiet_hours.is_active(date(2026, 4, 9).at(7, 0, 0, 0)));
+        assert!(!quiet_hours.is_active(date(2026, 4, 9).at(14, 0, 0, 0)));
     }
 
     #[test]
@@ -462,15 +462,15 @@ mod tests {
             end_hour: 17,
         };
 
-        assert!(quiet_hours.is_active(Local.with_ymd_and_hms(2026, 4, 9, 10, 0, 0).unwrap()));
-        assert!(!quiet_hours.is_active(Local.with_ymd_and_hms(2026, 4, 9, 18, 0, 0).unwrap()));
+        assert!(quiet_hours.is_active(date(2026, 4, 9).at(10, 0, 0, 0)));
+        assert!(!quiet_hours.is_active(date(2026, 4, 9).at(18, 0, 0, 0)));
     }
 
     #[test]
     fn notification_preferences_respect_event_flags() {
         let mut config = DesktopNotificationConfig::default();
         config.session_completed = false;
-        let now = Local.with_ymd_and_hms(2026, 4, 9, 12, 0, 0).unwrap();
+        let now = date(2026, 4, 9).at(12, 0, 0, 0);
 
         assert!(!config.allows(NotificationEvent::SessionCompleted, now));
         assert!(config.allows(NotificationEvent::BudgetAlert, now));
@@ -492,7 +492,7 @@ mod tests {
                 NotificationEvent::ApprovalRequest,
                 "ECC 2.0: Approval needed",
                 "worker-123 needs review",
-                Local.with_ymd_and_hms(2026, 4, 9, 23, 0, 0).unwrap(),
+                date(2026, 4, 9).at(23, 0, 0, 0),
             )
             .unwrap());
     }

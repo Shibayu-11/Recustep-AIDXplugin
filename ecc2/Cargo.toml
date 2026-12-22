@@ -39,8 +39,8 @@ thiserror = "2"
 libc = "0.2"
 
 # Time
-chrono = { version = "0.4", features = ["serde"] }
-cron = "0.12"
+jiff = "0.2.46"
+jiff-cron = "0.3.0"
 
 # UUID for session IDs
 uuid = { version = "1", features = ["v4"] }

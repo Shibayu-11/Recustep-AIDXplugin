@@ -1,12 +1,12 @@
+use super::schedule::next_schedule_run_at;
+use crate::timestamp::UtcTimestamp;
 use anyhow::{Context, Result};
-use chrono::Utc;
-use cron::Schedule as CronSchedule;
+use jiff::SignedDuration;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::str::FromStr;
 use tokio::process::Command;
 
 use super::output::SessionOutputStore;
@@ -118,7 +118,7 @@ async fn run_due_schedules_with_runner_program(
     limit: usize,
     runner_program: &Path,
 ) -> Result<Vec<ScheduledRunOutcome>> {
-    let now = Utc::now();
+    let now = UtcTimestamp::now();
     let schedules = db.list_due_scheduled_tasks(now, limit)?;
     let mut outcomes = Vec::new();
 
@@ -230,7 +230,7 @@ pub fn create_scheduled_task(
         cfg.resolve_agent_profile(profile_name)?;
     }
 
-    let next_run_at = next_schedule_run_at(cron_expr, Utc::now())?;
+    let next_run_at = next_schedule_run_at(cron_expr, UtcTimestamp::now())?;
     db.insert_scheduled_task(
         cron_expr,
         task,
@@ -798,8 +798,8 @@ fn enforce_session_heartbeats_with<F>(
 where
     F: Fn(u32) -> Result<()>,
 {
-    let timeout = chrono::Duration::seconds(cfg.session_timeout_secs as i64);
-    let now = chrono::Utc::now();
+    let timeout = SignedDuration::from_secs(cfg.session_timeout_secs as i64);
+    let now = UtcTimestamp::now();
     let mut outcome = HeartbeatEnforcementOutcome::default();
 
     for session in db.list_sessions()? {
@@ -2040,8 +2040,8 @@ pub async fn prune_inactive_worktrees(
     let mut cleaned_session_ids = Vec::new();
     let mut active_with_worktree_ids = Vec::new();
     let mut retained_session_ids = Vec::new();
-    let retention = chrono::Duration::seconds(cfg.worktree_retention_secs as i64);
-    let now = chrono::Utc::now();
+    let retention = SignedDuration::from_secs(cfg.worktree_retention_secs as i64);
+    let now = UtcTimestamp::now();
 
     for session in sessions {
         let Some(_) = session.worktree.as_ref() else {
@@ -2056,7 +2056,7 @@ pub async fn prune_inactive_worktrees(
             continue;
         }
 
-        if retention > chrono::Duration::zero()
+        if retention > SignedDuration::ZERO
             && now.signed_duration_since(session.last_heartbeat_at) < retention
         {
             retained_session_ids.push(session.id);
@@ -2357,32 +2357,6 @@ fn resolve_session(db: &StateStore, id: &str) -> Result<Session> {
     session.ok_or_else(|| anyhow::anyhow!("Session not found: {id}"))
 }
 
-fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
-    let trimmed = expr.trim();
-    let normalized = match trimmed.split_whitespace().count() {
-        5 => format!("0 {trimmed}"),
-        6 | 7 => trimmed.to_string(),
-        fields => {
-            anyhow::bail!(
-                "invalid cron expression `{trimmed}`: expected 5, 6, or 7 fields but found {fields}"
-            )
-        }
-    };
-    CronSchedule::from_str(&normalized)
-        .with_context(|| format!("invalid cron expression `{trimmed}`"))
-}
-
-fn next_schedule_run_at(
-    expr: &str,
-    after: chrono::DateTime<chrono::Utc>,
-) -> Result<chrono::DateTime<chrono::Utc>> {
-    parse_cron_schedule(expr)?
-        .after(&after)
-        .next()
-        .map(|value| value.with_timezone(&chrono::Utc))
-        .ok_or_else(|| anyhow::anyhow!("cron expression `{expr}` did not yield a future run time"))
-}
-
 pub async fn run_session(
     cfg: &Config,
     session_id: &str,
@@ -2660,7 +2634,7 @@ fn build_session_record(
     let canonical_agent_type =
         SessionHarnessInfo::resolve_requested_agent_type(cfg, agent_type, repo_root);
     let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
-    let now = chrono::Utc::now();
+    let now = UtcTimestamp::now();
 
     let worktree = if use_worktree && attached_worktree_count(db)? < cfg.max_parallel_worktrees {
         Some(worktree::create_for_session_in_repo(&id, cfg, repo_root)?)
@@ -2780,7 +2754,7 @@ fn attached_worktree_count(db: &StateStore) -> Result<usize> {
         .count())
 }
 
-fn merge_queue_priority(session: &Session) -> (u8, chrono::DateTime<chrono::Utc>) {
+fn merge_queue_priority(session: &Session) -> (u8, UtcTimestamp) {
     let active_rank = match session.state {
         SessionState::Completed | SessionState::Failed | SessionState::Stopped => 0,
         SessionState::Pending
@@ -3636,7 +3610,7 @@ pub struct ScheduledRunOutcome {
     pub session_id: String,
     pub task: String,
     pub cron_expr: String,
-    pub next_run_at: chrono::DateTime<chrono::Utc>,
+    pub next_run_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3963,9 +3937,9 @@ impl fmt::Display for SessionStatus {
             f,
             "Heartbeat: {} ({}s ago)",
             s.last_heartbeat_at,
-            chrono::Utc::now()
+            UtcTimestamp::now()
                 .signed_duration_since(s.last_heartbeat_at)
-                .num_seconds()
+                .as_secs()
                 .max(0)
         )?;
         if !self.delegated_children.is_empty() {
@@ -4170,7 +4144,6 @@ mod tests {
     use crate::config::{Config, PaneLayout, Theme};
     use crate::session::{Session, SessionAgentProfile, SessionMetrics, SessionState};
     use anyhow::{Context, Result};
-    use chrono::{Duration, Utc};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -4240,7 +4213,7 @@ mod tests {
         }
     }
 
-    fn build_session(id: &str, state: SessionState, updated_at: chrono::DateTime<Utc>) -> Session {
+    fn build_session(id: &str, state: SessionState, updated_at: UtcTimestamp) -> Session {
         Session {
             id: id.to_string(),
             task: format!("task-{id}"),
@@ -4251,7 +4224,7 @@ mod tests {
             state,
             pid: None,
             worktree: None,
-            created_at: updated_at - Duration::minutes(1),
+            created_at: updated_at - SignedDuration::from_mins(1),
             updated_at,
             last_heartbeat_at: updated_at,
             metrics: SessionMetrics::default(),
@@ -4742,7 +4715,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -4804,7 +4777,7 @@ mod tests {
             },
         );
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -4876,7 +4849,7 @@ mod tests {
         let tempdir = TestDir::new("manager-heartbeat-stale")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "stale-1".to_string(),
@@ -4888,9 +4861,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(4242),
             worktree: None,
-            created_at: now - Duration::minutes(5),
-            updated_at: now - Duration::minutes(5),
-            last_heartbeat_at: now - Duration::minutes(5),
+            created_at: now - SignedDuration::from_mins(5),
+            updated_at: now - SignedDuration::from_mins(5),
+            last_heartbeat_at: now - SignedDuration::from_mins(5),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -4911,7 +4884,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.auto_terminate_stale_sessions = true;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let killed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let killed_clone = killed.clone();
 
@@ -4925,9 +4898,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(7777),
             worktree: None,
-            created_at: now - Duration::minutes(5),
-            updated_at: now - Duration::minutes(5),
-            last_heartbeat_at: now - Duration::minutes(5),
+            created_at: now - SignedDuration::from_mins(5),
+            updated_at: now - SignedDuration::from_mins(5),
+            last_heartbeat_at: now - SignedDuration::from_mins(5),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -4950,20 +4923,20 @@ mod tests {
     }
 
     fn build_daemon_activity() -> super::super::store::DaemonActivity {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         super::super::store::DaemonActivity {
             last_dispatch_at: Some(now),
             last_dispatch_routed: 3,
             last_dispatch_deferred: 1,
             last_dispatch_leads: 2,
             chronic_saturation_streak: 2,
-            last_recovery_dispatch_at: Some(now - Duration::seconds(5)),
+            last_recovery_dispatch_at: Some(now - SignedDuration::from_secs(5)),
             last_recovery_dispatch_routed: 2,
             last_recovery_dispatch_leads: 1,
-            last_rebalance_at: Some(now - Duration::seconds(2)),
+            last_rebalance_at: Some(now - SignedDuration::from_secs(2)),
             last_rebalance_rerouted: 0,
             last_rebalance_leads: 1,
-            last_auto_merge_at: Some(now - Duration::seconds(1)),
+            last_auto_merge_at: Some(now - SignedDuration::from_secs(1)),
             last_auto_merge_merged: 1,
             last_auto_merge_active_skipped: 1,
             last_auto_merge_conflicted_skipped: 0,
@@ -5195,7 +5168,7 @@ mod tests {
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
         let (fake_runner, log_path) = write_fake_claude(tempdir.path())?;
-        let due_at = Utc::now() - Duration::minutes(1);
+        let due_at = UtcTimestamp::now() - SignedDuration::from_mins(1);
 
         let schedule = db.insert_scheduled_task(
             "*/15 * * * *",
@@ -5242,7 +5215,7 @@ mod tests {
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
         let (fake_runner, _log_path) = write_fake_claude(tempdir.path())?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -5692,7 +5665,7 @@ mod tests {
         cfg.cost_budget_usd = 0.0;
 
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let worktree_path = tempdir.path().join("keep-worktree");
         fs::create_dir_all(&worktree_path)?;
 
@@ -5710,7 +5683,7 @@ mod tests {
                 branch: "ecc/active-over-budget".to_string(),
                 base_branch: "main".to_string(),
             }),
-            created_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
             updated_at: now,
             last_heartbeat_at: now,
             metrics: SessionMetrics::default(),
@@ -5757,7 +5730,7 @@ mod tests {
         cfg.cost_budget_usd = 0.0;
 
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "completed-over-budget".to_string(),
@@ -5769,9 +5742,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
         db.update_metrics(
@@ -5804,7 +5777,7 @@ mod tests {
         let tempdir = TestDir::new("manager-profile-token-budget")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "profile-over-budget".to_string(),
@@ -5816,7 +5789,7 @@ mod tests {
             state: SessionState::Running,
             pid: Some(999_998),
             worktree: None,
-            created_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
             updated_at: now,
             last_heartbeat_at: now,
             metrics: SessionMetrics::default(),
@@ -5871,7 +5844,7 @@ mod tests {
         let tempdir = TestDir::new("manager-resume-session")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "deadbeef".to_string(),
@@ -5883,7 +5856,7 @@ mod tests {
             state: SessionState::Failed,
             pid: Some(31337),
             worktree: None,
-            created_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
             updated_at: now,
             last_heartbeat_at: now,
             metrics: SessionMetrics::default(),
@@ -6181,7 +6154,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let merged_worktree =
             crate::worktree::create_for_session_in_repo("merge-ready", &cfg, &repo_root)?;
@@ -6290,7 +6263,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let alpha_worktree = worktree::create_for_session_in_repo("alpha", &cfg, &repo_root)?;
         fs::write(alpha_worktree.path.join("README.md"), "hello\nalpha\n")?;
@@ -6312,9 +6285,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: Some(alpha_worktree.clone()),
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6327,9 +6300,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: Some(beta_worktree.clone()),
-            created_at: now - Duration::minutes(1),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -6382,7 +6355,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let alpha_worktree = worktree::create_for_session_in_repo("alpha", &cfg, &repo_root)?;
         fs::write(alpha_worktree.path.join("README.md"), "hello\nalpha\n")?;
@@ -6402,9 +6375,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: Some(alpha_worktree.clone()),
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6417,9 +6390,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: Some(beta_worktree.clone()),
-            created_at: now - Duration::minutes(1),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -6458,7 +6431,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let alpha_worktree = worktree::create_for_session_in_repo("alpha", &cfg, &repo_root)?;
         fs::write(alpha_worktree.path.join("README.md"), "alpha\n")?;
@@ -6485,9 +6458,9 @@ mod tests {
             state: SessionState::Stopped,
             pid: None,
             worktree: Some(alpha_worktree),
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6500,9 +6473,9 @@ mod tests {
             state: SessionState::Stopped,
             pid: None,
             worktree: Some(beta_worktree),
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6515,9 +6488,9 @@ mod tests {
             state: SessionState::Stopped,
             pid: None,
             worktree: Some(gamma_worktree),
-            created_at: now - Duration::minutes(1),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -6588,8 +6561,8 @@ mod tests {
         let tempdir = TestDir::new("manager-latest-status")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let older = Utc::now() - Duration::minutes(2);
-        let newer = Utc::now();
+        let older = UtcTimestamp::now() - SignedDuration::from_mins(2);
+        let newer = UtcTimestamp::now();
 
         db.insert_session(&build_session("older", SessionState::Running, older))?;
         db.insert_session(&build_session("newer", SessionState::Idle, newer))?;
@@ -6613,7 +6586,7 @@ mod tests {
             },
         );
         let db = StateStore::open(&cfg.db_path)?;
-        let mut session = build_session("custom", SessionState::Pending, Utc::now());
+        let mut session = build_session("custom", SessionState::Pending, UtcTimestamp::now());
         session.agent_type = "".to_string();
         session.working_dir = tempdir.path().to_path_buf();
         db.insert_session(&session)?;
@@ -6631,17 +6604,17 @@ mod tests {
         let tempdir = TestDir::new("manager-status-lineage")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&build_session(
             "parent",
             SessionState::Running,
-            now - Duration::minutes(2),
+            now - SignedDuration::from_mins(2),
         ))?;
         db.insert_session(&build_session(
             "child",
             SessionState::Pending,
-            now - Duration::minutes(1),
+            now - SignedDuration::from_mins(1),
         ))?;
         db.insert_session(&build_session("sibling", SessionState::Idle, now))?;
 
@@ -6676,22 +6649,22 @@ mod tests {
         let tempdir = TestDir::new("manager-team-status")?;
         let _cfg = build_config(tempdir.path());
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&build_session(
             "lead",
             SessionState::Running,
-            now - Duration::minutes(3),
+            now - SignedDuration::from_mins(3),
         ))?;
         db.insert_session(&build_session(
             "worker-a",
             SessionState::Running,
-            now - Duration::minutes(2),
+            now - SignedDuration::from_mins(2),
         ))?;
         db.insert_session(&build_session(
             "worker-b",
             SessionState::Pending,
-            now - Duration::minutes(1),
+            now - SignedDuration::from_mins(1),
         ))?;
         db.insert_session(&build_session("reviewer", SessionState::Completed, now))?;
 
@@ -6736,7 +6709,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -6748,9 +6721,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6763,9 +6736,9 @@ mod tests {
             state: SessionState::Idle,
             pid: Some(99),
             worktree: None,
-            created_at: now - Duration::minutes(1),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -6811,7 +6784,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -6823,9 +6796,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(4),
-            updated_at: now - Duration::minutes(4),
-            last_heartbeat_at: now - Duration::minutes(4),
+            created_at: now - SignedDuration::from_mins(4),
+            updated_at: now - SignedDuration::from_mins(4),
+            last_heartbeat_at: now - SignedDuration::from_mins(4),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6838,9 +6811,9 @@ mod tests {
             state: SessionState::Idle,
             pid: Some(100),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6853,9 +6826,9 @@ mod tests {
             state: SessionState::Idle,
             pid: Some(101),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -6937,7 +6910,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -6949,9 +6922,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -6964,9 +6937,9 @@ mod tests {
             state: SessionState::Idle,
             pid: Some(99),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -7021,7 +6994,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7033,9 +7006,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7048,9 +7021,9 @@ mod tests {
             state: SessionState::Idle,
             pid: Some(99),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -7096,7 +7069,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7108,9 +7081,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7123,9 +7096,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(55),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -7174,7 +7147,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7186,9 +7159,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7227,7 +7200,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.max_parallel_sessions = 1;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7239,9 +7212,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7254,9 +7227,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(55),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -7300,7 +7273,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7312,9 +7285,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7350,7 +7323,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.max_parallel_sessions = 1;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7362,9 +7335,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7377,9 +7350,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(55),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.send_message(
@@ -7421,7 +7394,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7433,9 +7406,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7478,7 +7451,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.auto_dispatch_limit_per_session = 5;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         for lead_id in ["lead-a", "lead-b"] {
             db.insert_session(&Session {
@@ -7491,9 +7464,9 @@ mod tests {
                 state: SessionState::Running,
                 pid: Some(42),
                 worktree: None,
-                created_at: now - Duration::minutes(3),
-                updated_at: now - Duration::minutes(3),
-                last_heartbeat_at: now - Duration::minutes(3),
+                created_at: now - SignedDuration::from_mins(3),
+                updated_at: now - SignedDuration::from_mins(3),
+                last_heartbeat_at: now - SignedDuration::from_mins(3),
                 metrics: SessionMetrics::default(),
             })?;
         }
@@ -7540,7 +7513,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.auto_dispatch_limit_per_session = 5;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         for lead_id in ["lead-a", "lead-b"] {
             db.insert_session(&Session {
@@ -7553,9 +7526,9 @@ mod tests {
                 state: SessionState::Running,
                 pid: Some(42),
                 worktree: None,
-                created_at: now - Duration::minutes(3),
-                updated_at: now - Duration::minutes(3),
-                last_heartbeat_at: now - Duration::minutes(3),
+                created_at: now - SignedDuration::from_mins(3),
+                updated_at: now - SignedDuration::from_mins(3),
+                last_heartbeat_at: now - SignedDuration::from_mins(3),
                 metrics: SessionMetrics::default(),
             })?;
         }
@@ -7595,7 +7568,7 @@ mod tests {
         cfg.max_parallel_sessions = 1;
         cfg.auto_dispatch_limit_per_session = 1;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7607,9 +7580,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7623,9 +7596,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(43),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7669,7 +7642,7 @@ mod tests {
         let mut cfg = build_config(tempdir.path());
         cfg.max_parallel_sessions = 2;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7681,9 +7654,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(4),
-            updated_at: now - Duration::minutes(4),
-            last_heartbeat_at: now - Duration::minutes(4),
+            created_at: now - SignedDuration::from_mins(4),
+            updated_at: now - SignedDuration::from_mins(4),
+            last_heartbeat_at: now - SignedDuration::from_mins(4),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7696,9 +7669,9 @@ mod tests {
             state: SessionState::Idle,
             pid: None,
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7711,9 +7684,9 @@ mod tests {
             state: SessionState::Idle,
             pid: None,
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7763,7 +7736,7 @@ mod tests {
 
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead".to_string(),
@@ -7775,9 +7748,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(42),
             worktree: None,
-            created_at: now - Duration::minutes(4),
-            updated_at: now - Duration::minutes(4),
-            last_heartbeat_at: now - Duration::minutes(4),
+            created_at: now - SignedDuration::from_mins(4),
+            updated_at: now - SignedDuration::from_mins(4),
+            last_heartbeat_at: now - SignedDuration::from_mins(4),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -7790,9 +7763,9 @@ mod tests {
             state: SessionState::Idle,
             pid: None,
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(3),
-            last_heartbeat_at: now - Duration::minutes(3),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(3),
+            last_heartbeat_at: now - SignedDuration::from_mins(3),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -7858,7 +7831,7 @@ mod tests {
             ..build_config(tempdir.path())
         };
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&build_session("source", SessionState::Running, now))?;
         db.insert_session(&build_session("lead-a", SessionState::Running, now))?;
@@ -7866,7 +7839,7 @@ mod tests {
         db.insert_session(&build_session(
             "delegate-b",
             SessionState::Idle,
-            now - Duration::seconds(1),
+            now - SignedDuration::from_secs(1),
         ))?;
 
         db.send_message(
@@ -7912,18 +7885,18 @@ mod tests {
         let tempdir = TestDir::new("manager-conflict-escalate")?;
         let cfg = build_config(tempdir.path());
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&build_session("lead", SessionState::Running, now))?;
         db.insert_session(&build_session(
             "session-a",
             SessionState::Running,
-            now - Duration::minutes(2),
+            now - SignedDuration::from_mins(2),
         ))?;
         db.insert_session(&build_session(
             "session-b",
             SessionState::Running,
-            now - Duration::minutes(1),
+            now - SignedDuration::from_mins(1),
         ))?;
 
         crate::comms::send(
@@ -8005,17 +7978,17 @@ mod tests {
         cfg.conflict_resolution.strategy = crate::config::ConflictResolutionStrategy::LastWriteWins;
         cfg.conflict_resolution.notify_lead = false;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&build_session(
             "session-a",
             SessionState::Running,
-            now - Duration::minutes(2),
+            now - SignedDuration::from_mins(2),
         ))?;
         db.insert_session(&build_session(
             "session-b",
             SessionState::Running,
-            now - Duration::minutes(1),
+            now - SignedDuration::from_mins(1),
         ))?;
 
         let metrics_dir = tempdir.path().join("metrics");

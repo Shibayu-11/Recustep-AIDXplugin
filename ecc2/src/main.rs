@@ -3,11 +3,14 @@ mod config;
 mod notifications;
 mod observability;
 mod session;
+mod timestamp;
 mod tui;
 mod worktree;
 
+use crate::timestamp::UtcTimestamp;
 use anyhow::{Context, Result};
 use clap::Parser;
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -981,7 +984,7 @@ struct GraphConnectorStatus {
     default_entity_type: Option<String>,
     default_observation_type: Option<String>,
     synced_sources: usize,
-    last_synced_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_synced_at: Option<UtcTimestamp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -5778,19 +5781,7 @@ fn shell_quote_double(value: &str) -> String {
 }
 
 fn validate_schedule_cron_expr(expr: &str) -> Result<()> {
-    let trimmed = expr.trim();
-    let normalized = match trimmed.split_whitespace().count() {
-        5 => format!("0 {trimmed}"),
-        6 | 7 => trimmed.to_string(),
-        fields => {
-            anyhow::bail!(
-                "invalid cron expression `{trimmed}`: expected 5, 6, or 7 fields but found {fields}"
-            )
-        }
-    };
-    <cron::Schedule as std::str::FromStr>::from_str(&normalized)
-        .with_context(|| format!("invalid cron expression `{trimmed}`"))?;
-    Ok(())
+    session::schedule::parse_cron_schedule(expr).map(|_| ())
 }
 
 fn build_legacy_schedule_add_command(draft: &LegacyScheduleDraft) -> Option<String> {
@@ -7328,7 +7319,7 @@ fn build_legacy_migration_plan_report(
 
     LegacyMigrationPlanReport {
         source: audit.source.clone(),
-        generated_at: chrono::Utc::now().to_rfc3339(),
+        generated_at: UtcTimestamp::now().to_rfc3339(),
         audit_summary: audit.summary.clone(),
         steps,
     }
@@ -8172,10 +8163,10 @@ fn build_session_otel_spans(
     }];
 
     for entry in db.list_tool_logs_for_session(&session.id)? {
-        let span_end = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
-            .unwrap_or_else(|_| session.updated_at.into())
-            .with_timezone(&chrono::Utc);
-        let span_start = span_end - chrono::Duration::milliseconds(entry.duration_ms as i64);
+        let span_end =
+            UtcTimestamp::parse_from_rfc3339(&entry.timestamp).unwrap_or(session.updated_at);
+        let duration = SignedDuration::from_millis(i64::try_from(entry.duration_ms)?);
+        let span_start = UtcTimestamp(span_end.0.checked_sub(duration)?);
 
         spans.push(OtlpSpan {
             trace_id: trace_id.clone(),
@@ -8206,9 +8197,8 @@ fn build_session_otel_spans(
     Ok(spans)
 }
 
-fn otlp_timestamp_nanos(value: chrono::DateTime<chrono::Utc>) -> String {
-    value
-        .timestamp_nanos_opt()
+fn otlp_timestamp_nanos(value: UtcTimestamp) -> String {
+    i64::try_from(value.0.as_nanosecond())
         .unwrap_or_default()
         .max(0)
         .to_string()
@@ -8422,7 +8412,6 @@ mod tests {
     use crate::config::Config;
     use crate::session::store::StateStore;
     use crate::session::{Session, SessionMetrics, SessionState};
-    use chrono::{Duration, Utc};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -8450,7 +8439,7 @@ mod tests {
     }
 
     fn build_session(id: &str, task: &str, state: SessionState) -> Session {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         Session {
             id: id.to_string(),
             task: task.to_string(),
@@ -8461,7 +8450,7 @@ mod tests {
             state,
             pid: None,
             worktree: None,
-            created_at: now - Duration::seconds(5),
+            created_at: now - SignedDuration::from_secs(5),
             updated_at: now,
             last_heartbeat_at: now,
             metrics: SessionMetrics {
@@ -9034,7 +9023,7 @@ mod tests {
             "manual test",
             120,
             0.75,
-            &Utc::now().to_rfc3339(),
+            &UtcTimestamp::now().to_rfc3339(),
         )?;
 
         let export = build_otel_export(&db, Some("session-1"))?;
@@ -11377,9 +11366,7 @@ Route existing installs to portal first before checkout.
                 decision: "Use sqlite for the shared context graph".to_string(),
                 alternatives: vec!["json files".to_string(), "memory only".to_string()],
                 reasoning: "SQLite keeps the audit trail queryable.".to_string(),
-                timestamp: chrono::DateTime::parse_from_rfc3339("2026-04-09T01:02:03Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
+                timestamp: UtcTimestamp::parse_from_rfc3339("2026-04-09T01:02:03Z").unwrap(),
             }],
             true,
         );
@@ -11403,12 +11390,8 @@ Route existing installs to portal first before checkout.
                 path: Some("ecc2/src/tui/dashboard.rs".to_string()),
                 summary: "Renders the metrics pane".to_string(),
                 metadata: BTreeMap::from([("language".to_string(), "rust".to_string())]),
-                created_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
-                updated_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
+                created_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
+                updated_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
             },
             outgoing: vec![session::ContextGraphRelation {
                 id: 9,
@@ -11421,9 +11404,7 @@ Route existing installs to portal first before checkout.
                 to_entity_name: "MetricsSnapshot".to_string(),
                 relation_type: "returns".to_string(),
                 summary: "Produces the rendered metrics model".to_string(),
-                created_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
+                created_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
             }],
             incoming: vec![session::ContextGraphRelation {
                 id: 8,
@@ -11436,9 +11417,7 @@ Route existing installs to portal first before checkout.
                 to_entity_name: "render_metrics".to_string(),
                 relation_type: "contains".to_string(),
                 summary: "Dashboard owns the render path".to_string(),
-                created_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
+                created_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
             }],
         };
 
@@ -11462,12 +11441,8 @@ Route existing installs to portal first before checkout.
                     path: Some("src/routes/auth/callback.ts".to_string()),
                     summary: "Handles auth callback recovery".to_string(),
                     metadata: BTreeMap::new(),
-                    created_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                        .unwrap()
-                        .with_timezone(&chrono::Utc),
-                    updated_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                        .unwrap()
-                        .with_timezone(&chrono::Utc),
+                    created_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
+                    updated_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
                 },
                 score: 319,
                 matched_terms: vec![
@@ -11505,9 +11480,7 @@ Route existing installs to portal first before checkout.
             pinned: true,
             summary: "Finished auth callback recovery with 2 tests".to_string(),
             details: BTreeMap::from([("tests_run".to_string(), "2".to_string())]),
-            created_at: chrono::DateTime::parse_from_rfc3339("2026-04-10T01:02:03Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: UtcTimestamp::parse_from_rfc3339("2026-04-10T01:02:03Z").unwrap(),
         }]);
 
         assert!(text.contains("Context graph observations: 1"));
@@ -11608,9 +11581,7 @@ Route existing installs to portal first before checkout.
                     default_observation_type: Some("external_note".to_string()),
                     synced_sources: 3,
                     last_synced_at: Some(
-                        chrono::DateTime::parse_from_rfc3339("2026-04-10T12:34:56Z")
-                            .unwrap()
-                            .with_timezone(&chrono::Utc),
+                        UtcTimestamp::parse_from_rfc3339("2026-04-10T12:34:56Z").unwrap(),
                     ),
                 },
                 GraphConnectorStatus {
@@ -11734,7 +11705,7 @@ Customer wiped setup and got charged twice after reinstalling.
     fn sync_memory_connector_imports_jsonl_observations() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "recovery incident".to_string(),
@@ -11807,7 +11778,7 @@ Customer wiped setup and got charged twice after reinstalling.
     fn sync_memory_connector_skips_unchanged_jsonl_sources() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-unchanged")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "recovery incident".to_string(),
@@ -11862,7 +11833,7 @@ Customer wiped setup and got charged twice after reinstalling.
     fn sync_memory_connector_imports_jsonl_directory_observations() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-dir")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "recovery incident".to_string(),
@@ -11950,7 +11921,7 @@ Customer wiped setup and got charged twice after reinstalling.
     fn sync_memory_connector_imports_markdown_file_sections() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-markdown")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "knowledge import".to_string(),
@@ -12037,7 +12008,7 @@ Guide users to repair before reinstall so wiped setups do not buy twice.
     fn sync_memory_connector_imports_markdown_directory_sections() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-markdown-dir")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "knowledge import".to_string(),
@@ -12122,7 +12093,7 @@ Guide users to repair before reinstall so wiped setups do not buy twice.
     fn sync_memory_connector_imports_dotenv_entries_safely() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-dotenv")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "service config import".to_string(),
@@ -12226,7 +12197,7 @@ INVALID LINE
     fn sync_all_memory_connectors_aggregates_results() -> Result<()> {
         let tempdir = TestDir::new("graph-connector-sync-all")?;
         let db = session::store::StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&session::Session {
             id: "session-1".to_string(),
             task: "memory import".to_string(),

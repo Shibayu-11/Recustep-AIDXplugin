@@ -1,5 +1,6 @@
-use chrono::{Duration, Utc};
+use crate::timestamp::UtcTimestamp;
 use crossterm::event::KeyEvent;
+use jiff::SignedDuration;
 use ratatui::{
     prelude::*,
     widgets::{
@@ -285,7 +286,7 @@ enum TimelineEventType {
 
 #[derive(Debug, Clone)]
 struct TimelineEvent {
-    occurred_at: chrono::DateTime<Utc>,
+    occurred_at: UtcTimestamp,
     session_id: String,
     event_type: TimelineEventType,
     summary: String,
@@ -6846,9 +6847,12 @@ impl Dashboard {
     }
 
     fn short_timestamp(&self, timestamp: &str) -> String {
-        chrono::DateTime::parse_from_rfc3339(timestamp)
-            .map(|value| value.format("%H:%M:%S").to_string())
-            .unwrap_or_else(|_| timestamp.to_string())
+        // Keep the supplied offset's wall time in the activity feed.
+        UtcTimestamp::parse_from_rfc3339(timestamp)
+            .ok()
+            .and_then(|_| timestamp.get(11..19))
+            .unwrap_or(timestamp)
+            .to_owned()
     }
 
     #[cfg(test)]
@@ -7245,12 +7249,12 @@ impl OutputTimeFilter {
         }
     }
 
-    fn matches_timestamp(self, timestamp: chrono::DateTime<Utc>) -> bool {
+    fn matches_timestamp(self, timestamp: UtcTimestamp) -> bool {
         match self {
             Self::AllTime => true,
-            Self::Last15Minutes => timestamp >= Utc::now() - Duration::minutes(15),
-            Self::LastHour => timestamp >= Utc::now() - Duration::hours(1),
-            Self::Last24Hours => timestamp >= Utc::now() - Duration::hours(24),
+            Self::Last15Minutes => timestamp >= UtcTimestamp::now() - SignedDuration::from_mins(15),
+            Self::LastHour => timestamp >= UtcTimestamp::now() - SignedDuration::from_hours(1),
+            Self::Last24Hours => timestamp >= UtcTimestamp::now() - SignedDuration::from_hours(24),
         }
     }
 
@@ -7389,10 +7393,8 @@ impl TimelineEventType {
     }
 }
 
-fn parse_rfc3339_to_utc(value: &str) -> Option<chrono::DateTime<Utc>> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|timestamp| timestamp.with_timezone(&Utc))
+fn parse_rfc3339_to_utc(value: &str) -> Option<UtcTimestamp> {
+    UtcTimestamp::parse_from_rfc3339(value).ok()
 }
 
 impl SearchScope {
@@ -9069,7 +9071,6 @@ fn metrics_file_signature(path: &std::path::Path) -> Option<(u64, u128)> {
 #[cfg(test)]
 mod tests {
     use anyhow::{Context, Result};
-    use chrono::Utc;
     use ratatui::{backend::TestBackend, Terminal};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -9110,7 +9111,7 @@ mod tests {
             content: "{\"question\":\"Need approval to continue\"}".to_string(),
             msg_type: "query".to_string(),
             read: false,
-            timestamp: Utc::now(),
+            timestamp: UtcTimestamp::now(),
         }];
 
         let rendered = render_dashboard_text(dashboard, 220, 24);
@@ -9134,7 +9135,7 @@ mod tests {
             content: "{\"question\":\"Need approval to continue\"}".to_string(),
             msg_type: "query".to_string(),
             read: false,
-            timestamp: Utc::now(),
+            timestamp: UtcTimestamp::now(),
         }])
         .expect("approval preview line");
 
@@ -9885,7 +9886,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[test]
     fn toggle_timeline_mode_renders_selected_session_events() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut session = sample_session(
             "focus-12345678",
             "planner",
@@ -9894,8 +9895,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        session.created_at = now - chrono::Duration::hours(2);
-        session.updated_at = now - chrono::Duration::minutes(5);
+        session.created_at = now - SignedDuration::from_hours(2);
+        session.updated_at = now - SignedDuration::from_mins(5);
         session.metrics.files_changed = 3;
 
         let mut dashboard = test_dashboard(vec![session.clone()], 0);
@@ -9920,7 +9921,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "stabilize planner session",
                 240,
                 0.2,
-                &(now - chrono::Duration::minutes(3)).to_rfc3339(),
+                &(now - SignedDuration::from_mins(3)).to_rfc3339(),
             )
             .unwrap();
 
@@ -9943,7 +9944,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[test]
     fn cycle_timeline_event_filter_limits_rendered_events() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut session = sample_session(
             "focus-12345678",
             "planner",
@@ -9952,8 +9953,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        session.created_at = now - chrono::Duration::hours(2);
-        session.updated_at = now - chrono::Duration::minutes(5);
+        session.created_at = now - SignedDuration::from_hours(2);
+        session.updated_at = now - SignedDuration::from_mins(5);
         session.metrics.files_changed = 1;
 
         let mut dashboard = test_dashboard(vec![session.clone()], 0);
@@ -9978,7 +9979,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "",
                 240,
                 0.2,
-                &(now - chrono::Duration::minutes(3)).to_rfc3339(),
+                &(now - SignedDuration::from_mins(3)).to_rfc3339(),
             )
             .unwrap();
         dashboard.toggle_timeline_mode();
@@ -10006,7 +10007,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
     fn timeline_and_metrics_render_recent_file_activity_details() -> Result<()> {
         let root = std::env::temp_dir().join(format!("ecc2-file-activity-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut session = sample_session(
             "focus-12345678",
             "planner",
@@ -10015,8 +10016,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        session.created_at = now - chrono::Duration::hours(2);
-        session.updated_at = now - chrono::Duration::minutes(5);
+        session.created_at = now - SignedDuration::from_hours(2);
+        session.updated_at = now - SignedDuration::from_mins(5);
 
         let mut dashboard = test_dashboard(vec![session.clone()], 0);
         dashboard.db.insert_session(&session)?;
@@ -10055,7 +10056,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
     fn metrics_text_surfaces_file_activity_conflicts() -> Result<()> {
         let root = std::env::temp_dir().join(format!("ecc2-file-overlaps-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut focus = sample_session(
             "focus-12345678",
             "planner",
@@ -10064,8 +10065,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        focus.created_at = now - chrono::Duration::hours(1);
-        focus.updated_at = now - chrono::Duration::minutes(3);
+        focus.created_at = now - SignedDuration::from_hours(1);
+        focus.updated_at = now - SignedDuration::from_mins(3);
 
         let mut delegate = sample_session(
             "delegate-87654321",
@@ -10075,8 +10076,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             256,
             12,
         );
-        delegate.created_at = now - chrono::Duration::minutes(50);
-        delegate.updated_at = now - chrono::Duration::minutes(2);
+        delegate.created_at = now - SignedDuration::from_mins(50);
+        delegate.updated_at = now - SignedDuration::from_mins(2);
 
         let mut dashboard = test_dashboard(vec![focus.clone(), delegate.clone()], 0);
         dashboard.db.insert_session(&focus)?;
@@ -10112,7 +10113,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[test]
     fn timeline_and_metrics_render_decision_log_entries() -> Result<()> {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut session = sample_session(
             "focus-12345678",
             "planner",
@@ -10121,8 +10122,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             256,
             7,
         );
-        session.created_at = now - chrono::Duration::hours(1);
-        session.updated_at = now - chrono::Duration::minutes(2);
+        session.created_at = now - SignedDuration::from_hours(1);
+        session.updated_at = now - SignedDuration::from_mins(2);
 
         let mut dashboard = test_dashboard(vec![session.clone()], 0);
         dashboard.db.insert_session(&session)?;
@@ -10167,7 +10168,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[test]
     fn timeline_time_filter_hides_old_events() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut session = sample_session(
             "focus-12345678",
             "planner",
@@ -10176,8 +10177,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        session.created_at = now - chrono::Duration::hours(3);
-        session.updated_at = now - chrono::Duration::hours(2);
+        session.created_at = now - SignedDuration::from_hours(3);
+        session.updated_at = now - SignedDuration::from_hours(2);
 
         let mut dashboard = test_dashboard(vec![session.clone()], 0);
         dashboard.db.insert_session(&session).unwrap();
@@ -10192,7 +10193,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "",
                 240,
                 0.2,
-                &(now - chrono::Duration::minutes(3)).to_rfc3339(),
+                &(now - SignedDuration::from_mins(3)).to_rfc3339(),
             )
             .unwrap();
         dashboard.toggle_timeline_mode();
@@ -10215,7 +10216,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
 
     #[test]
     fn timeline_scope_all_sessions_renders_cross_session_events() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut focus = sample_session(
             "focus-12345678",
             "planner",
@@ -10224,8 +10225,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             512,
             42,
         );
-        focus.created_at = now - chrono::Duration::hours(2);
-        focus.updated_at = now - chrono::Duration::minutes(5);
+        focus.created_at = now - SignedDuration::from_hours(2);
+        focus.updated_at = now - SignedDuration::from_mins(5);
 
         let mut review = sample_session(
             "review-87654321",
@@ -10235,8 +10236,8 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
             256,
             12,
         );
-        review.created_at = now - chrono::Duration::hours(1);
-        review.updated_at = now - chrono::Duration::minutes(3);
+        review.created_at = now - SignedDuration::from_hours(1);
+        review.updated_at = now - SignedDuration::from_mins(3);
         review.metrics.files_changed = 2;
 
         let mut dashboard = test_dashboard(vec![focus.clone(), review.clone()], 0);
@@ -10253,7 +10254,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "",
                 240,
                 0.2,
-                &(now - chrono::Duration::minutes(4)).to_rfc3339(),
+                &(now - SignedDuration::from_mins(4)).to_rfc3339(),
             )
             .unwrap();
         dashboard
@@ -10267,7 +10268,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
                 "",
                 120,
                 0.1,
-                &(now - chrono::Duration::minutes(2)).to_rfc3339(),
+                &(now - SignedDuration::from_mins(2)).to_rfc3339(),
             )
             .unwrap();
         dashboard.toggle_timeline_mode();
@@ -11022,7 +11023,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     #[test]
     fn selected_session_metrics_text_includes_daemon_activity() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut dashboard = test_dashboard(
             vec![sample_session(
                 "focus-12345678",
@@ -11040,19 +11041,19 @@ diff --git a/src/lib.rs b/src/lib.rs
             last_dispatch_deferred: 2,
             last_dispatch_leads: 2,
             chronic_saturation_streak: 0,
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             last_recovery_dispatch_leads: 1,
-            last_rebalance_at: Some(now + chrono::Duration::seconds(2)),
+            last_rebalance_at: Some(now + SignedDuration::from_secs(2)),
             last_rebalance_rerouted: 1,
             last_rebalance_leads: 1,
-            last_auto_merge_at: Some(now + chrono::Duration::seconds(3)),
+            last_auto_merge_at: Some(now + SignedDuration::from_secs(3)),
             last_auto_merge_merged: 2,
             last_auto_merge_active_skipped: 1,
             last_auto_merge_conflicted_skipped: 1,
             last_auto_merge_dirty_skipped: 0,
             last_auto_merge_failed: 0,
-            last_auto_prune_at: Some(now + chrono::Duration::seconds(4)),
+            last_auto_prune_at: Some(now + SignedDuration::from_secs(4)),
             last_auto_prune_pruned: 3,
             last_auto_prune_active_skipped: 1,
         };
@@ -11083,7 +11084,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             0,
         );
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(Utc::now()),
+            last_dispatch_at: Some(UtcTimestamp::now()),
             last_dispatch_routed: 0,
             last_dispatch_deferred: 1,
             last_dispatch_leads: 1,
@@ -11091,7 +11092,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             last_recovery_dispatch_at: None,
             last_recovery_dispatch_routed: 0,
             last_recovery_dispatch_leads: 0,
-            last_rebalance_at: Some(Utc::now()),
+            last_rebalance_at: Some(UtcTimestamp::now()),
             last_rebalance_rerouted: 1,
             last_rebalance_leads: 1,
             last_auto_merge_at: None,
@@ -11123,7 +11124,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             0,
         );
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(Utc::now()),
+            last_dispatch_at: Some(UtcTimestamp::now()),
             last_dispatch_routed: 0,
             last_dispatch_deferred: 3,
             last_dispatch_leads: 1,
@@ -11131,7 +11132,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             last_recovery_dispatch_at: None,
             last_recovery_dispatch_routed: 0,
             last_recovery_dispatch_leads: 0,
-            last_rebalance_at: Some(Utc::now()),
+            last_rebalance_at: Some(UtcTimestamp::now()),
             last_rebalance_rerouted: 1,
             last_rebalance_leads: 1,
             last_auto_merge_at: None,
@@ -11165,7 +11166,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             0,
         );
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(Utc::now()),
+            last_dispatch_at: Some(UtcTimestamp::now()),
             last_dispatch_routed: 0,
             last_dispatch_deferred: 2,
             last_dispatch_leads: 1,
@@ -11173,7 +11174,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             last_recovery_dispatch_at: None,
             last_recovery_dispatch_routed: 0,
             last_recovery_dispatch_leads: 0,
-            last_rebalance_at: Some(Utc::now()),
+            last_rebalance_at: Some(UtcTimestamp::now()),
             last_rebalance_rerouted: 0,
             last_rebalance_leads: 1,
             last_auto_merge_at: None,
@@ -11195,7 +11196,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     #[test]
     fn selected_session_metrics_text_shows_stabilized_dispatch_mode_after_recovery() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut dashboard = test_dashboard(
             vec![sample_session(
                 "focus-12345678",
@@ -11208,12 +11209,12 @@ diff --git a/src/lib.rs b/src/lib.rs
             0,
         );
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(now + chrono::Duration::seconds(2)),
+            last_dispatch_at: Some(now + SignedDuration::from_secs(2)),
             last_dispatch_routed: 2,
             last_dispatch_deferred: 0,
             last_dispatch_leads: 1,
             chronic_saturation_streak: 0,
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             last_recovery_dispatch_leads: 1,
             last_rebalance_at: Some(now),
@@ -11239,7 +11240,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     #[test]
     fn attention_queue_suppresses_inbox_pressure_when_stabilized() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let sessions = vec![sample_session(
             "focus-12345678",
             "planner",
@@ -11266,12 +11267,12 @@ diff --git a/src/lib.rs b/src/lib.rs
         dashboard.handoff_backlog_counts =
             HashMap::from([(String::from("focus-12345678"), 3usize)]);
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(now + chrono::Duration::seconds(2)),
+            last_dispatch_at: Some(now + SignedDuration::from_secs(2)),
             last_dispatch_routed: 2,
             last_dispatch_deferred: 0,
             last_dispatch_leads: 1,
             chronic_saturation_streak: 0,
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             last_recovery_dispatch_leads: 1,
             last_rebalance_at: Some(now),
@@ -11339,7 +11340,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     #[test]
     fn attention_queue_keeps_conflicted_worktree_pressure_when_stabilized() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let sessions = vec![sample_session(
             "focus-12345678",
             "planner",
@@ -11371,12 +11372,12 @@ diff --git a/src/lib.rs b/src/lib.rs
             HashMap::from([(String::from("focus-12345678"), 3usize)]);
         dashboard.worktree_health_by_session = worktree_health;
         dashboard.daemon_activity = DaemonActivity {
-            last_dispatch_at: Some(now + chrono::Duration::seconds(2)),
+            last_dispatch_at: Some(now + SignedDuration::from_secs(2)),
             last_dispatch_routed: 2,
             last_dispatch_deferred: 0,
             last_dispatch_leads: 1,
             chronic_saturation_streak: 0,
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             last_recovery_dispatch_leads: 1,
             last_rebalance_at: Some(now),
@@ -11937,7 +11938,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     #[test]
     fn refresh_updates_session_state_snapshot_after_completion() {
         let db = StateStore::open(Path::new(":memory:")).unwrap();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let session = Session {
             id: "done-1".to_string(),
             task: "complete session".to_string(),
@@ -12148,7 +12149,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         fs::create_dir_all(tempdir.join("metrics")).unwrap();
         let db_path = tempdir.join("state.db");
         let db = StateStore::open(&db_path).unwrap();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "sess-1".to_string(),
@@ -12191,7 +12192,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let db = StateStore::open(Path::new(":memory:")).unwrap();
         let mut cfg = Config::default();
         cfg.session_timeout_secs = 60;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "stale-1".to_string(),
@@ -12203,9 +12204,9 @@ diff --git a/src/lib.rs b/src/lib.rs
             state: SessionState::Running,
             pid: Some(4242),
             worktree: None,
-            created_at: now - Duration::minutes(5),
-            updated_at: now - Duration::minutes(5),
-            last_heartbeat_at: now - Duration::minutes(5),
+            created_at: now - SignedDuration::from_mins(5),
+            updated_at: now - SignedDuration::from_mins(5),
+            last_heartbeat_at: now - SignedDuration::from_mins(5),
             metrics: SessionMetrics::default(),
         })
         .unwrap();
@@ -12229,7 +12230,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let mut cfg = build_config(&tempdir);
         cfg.session_timeout_secs = 3600;
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-a".to_string(),
@@ -12241,9 +12242,9 @@ diff --git a/src/lib.rs b/src/lib.rs
             state: SessionState::Running,
             pid: Some(1111),
             worktree: None,
-            created_at: now - Duration::minutes(2),
-            updated_at: now - Duration::minutes(2),
-            last_heartbeat_at: now - Duration::minutes(2),
+            created_at: now - SignedDuration::from_mins(2),
+            updated_at: now - SignedDuration::from_mins(2),
+            last_heartbeat_at: now - SignedDuration::from_mins(2),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -12256,9 +12257,9 @@ diff --git a/src/lib.rs b/src/lib.rs
             state: SessionState::Running,
             pid: Some(2222),
             worktree: None,
-            created_at: now - Duration::minutes(1),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -12327,7 +12328,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         fs::create_dir_all(tempdir.join(".claude"))?;
         fs::create_dir_all(tempdir.join(".codex"))?;
 
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let session = Session {
             id: "sess-harness".to_string(),
             task: "Map harness metadata".to_string(),
@@ -12338,9 +12339,9 @@ diff --git a/src/lib.rs b/src/lib.rs
             state: SessionState::Running,
             pid: Some(4242),
             worktree: None,
-            created_at: now - Duration::minutes(3),
-            updated_at: now - Duration::minutes(1),
-            last_heartbeat_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(3),
+            updated_at: now - SignedDuration::from_mins(1),
+            last_heartbeat_at: now - SignedDuration::from_mins(1),
             metrics: SessionMetrics::default(),
         };
 
@@ -12637,7 +12638,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     fn refresh_preserves_selected_session_by_id() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "older".to_string(),
@@ -12666,8 +12667,8 @@ diff --git a/src/lib.rs b/src/lib.rs
             pid: None,
             worktree: None,
             created_at: now,
-            updated_at: now + chrono::Duration::seconds(1),
-            last_heartbeat_at: now + chrono::Duration::seconds(1),
+            updated_at: now + SignedDuration::from_secs(1),
+            last_heartbeat_at: now + SignedDuration::from_secs(1),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -12685,7 +12686,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     fn metrics_scroll_uses_independent_offset() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -12730,7 +12731,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     fn refresh_loads_selected_session_output_and_follows_tail() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -13367,7 +13368,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn stop_selected_uses_session_manager_transition() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "running-1".to_string(),
@@ -13403,7 +13404,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn resume_selected_requeues_failed_session() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "failed-1".to_string(),
@@ -13443,7 +13444,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn cleanup_selected_worktree_clears_session_metadata() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let worktree_path = std::env::temp_dir().join(format!("ecc2-cleanup-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&worktree_path)?;
 
@@ -13488,7 +13489,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn prune_inactive_worktrees_sets_operator_note_when_clear() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "running-1".to_string(),
@@ -13523,7 +13524,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn prune_inactive_worktrees_reports_pruned_and_skipped_counts() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let active_path = std::env::temp_dir().join(format!("ecc2-active-{}", Uuid::new_v4()));
         let stopped_path = std::env::temp_dir().join(format!("ecc2-stopped-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&active_path)?;
@@ -13597,7 +13598,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn prune_inactive_worktrees_reports_retained_sessions_within_retention() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let retained_path = std::env::temp_dir().join(format!("ecc2-retained-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&retained_path)?;
 
@@ -13654,7 +13655,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let db = StateStore::open(&cfg.db_path)?;
         let worktree = worktree::create_for_session_in_repo("merge1234", &cfg, &repo_root)?;
         let session_id = "merge1234".to_string();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         db.insert_session(&Session {
             id: session_id.clone(),
             task: "merge via dashboard".to_string(),
@@ -13721,7 +13722,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
         let cfg = build_config(&tempdir);
         let db = StateStore::open(&cfg.db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let merged_worktree =
             worktree::create_for_session_in_repo("merge-ready", &cfg, &repo_root)?;
@@ -13801,7 +13802,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn delete_selected_session_removes_inactive_session() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "done-1".to_string(),
@@ -13836,7 +13837,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn auto_dispatch_backlog_sets_operator_note_when_clear() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead-1".to_string(),
@@ -13871,7 +13872,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn rebalance_selected_team_sets_operator_note_when_clear() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead-1".to_string(),
@@ -13906,7 +13907,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn rebalance_all_teams_sets_operator_note_when_clear() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead-1".to_string(),
@@ -13941,7 +13942,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     async fn coordinate_backlog_sets_operator_note_when_clear() -> Result<()> {
         let db_path = std::env::temp_dir().join(format!("ecc2-dashboard-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "lead-1".to_string(),
@@ -14461,7 +14462,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     }
 
     fn test_output_line(stream: OutputStream, text: &str) -> OutputLine {
-        OutputLine::new(stream, text, Utc::now().to_rfc3339())
+        OutputLine::new(stream, text, UtcTimestamp::now().to_rfc3339())
     }
 
     fn test_output_line_minutes_ago(
@@ -14472,7 +14473,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         OutputLine::new(
             stream,
             text,
-            (Utc::now() - chrono::Duration::minutes(minutes_ago)).to_rfc3339(),
+            (UtcTimestamp::now() - SignedDuration::from_mins(minutes_ago)).to_rfc3339(),
         )
     }
 
@@ -14693,9 +14694,9 @@ diff --git a/src/lib.rs b/src/lib.rs
                 branch: branch.to_string(),
                 base_branch: "main".to_string(),
             }),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            last_heartbeat_at: Utc::now(),
+            created_at: UtcTimestamp::now(),
+            updated_at: UtcTimestamp::now(),
+            last_heartbeat_at: UtcTimestamp::now(),
             metrics: SessionMetrics {
                 input_tokens: tokens_used.saturating_mul(3) / 4,
                 output_tokens: tokens_used / 4,
@@ -14709,7 +14710,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     }
 
     fn budget_session(id: &str, tokens_used: u64, cost_usd: f64) -> Session {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         Session {
             id: id.to_string(),
             task: "Budget tracking".to_string(),

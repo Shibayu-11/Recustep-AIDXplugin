@@ -1,3 +1,4 @@
+use crate::timestamp::UtcTimestamp;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
@@ -268,7 +269,7 @@ impl<'a> ToolLogger<'a> {
     }
 
     pub fn log(&self, event: &ToolCallEvent) -> Result<ToolLogEntry> {
-        let timestamp = chrono::Utc::now().to_rfc3339();
+        let timestamp = UtcTimestamp::now().to_rfc3339();
 
         self.db.insert_tool_log(
             &event.session_id,
@@ -302,6 +303,7 @@ mod tests {
     use crate::config::Config;
     use crate::session::store::StateStore;
     use crate::session::{Session, SessionMetrics, SessionState};
+    use crate::timestamp::UtcTimestamp;
     use std::path::PathBuf;
 
     fn test_db_path() -> PathBuf {
@@ -309,7 +311,7 @@ mod tests {
     }
 
     fn test_session(id: &str) -> Session {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
 
         Session {
             id: id.to_string(),

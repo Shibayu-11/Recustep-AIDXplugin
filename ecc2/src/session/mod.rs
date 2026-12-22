@@ -2,9 +2,10 @@ pub mod daemon;
 pub mod manager;
 pub mod output;
 pub mod runtime;
+pub(crate) mod schedule;
 pub mod store;
 
-use chrono::{DateTime, Utc};
+use crate::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -312,9 +313,9 @@ pub struct Session {
     pub state: SessionState,
     pub pid: Option<u32>,
     pub worktree: Option<WorktreeInfo>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub last_heartbeat_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub last_heartbeat_at: UtcTimestamp,
     pub metrics: SessionMetrics,
 }
 
@@ -419,7 +420,7 @@ pub struct SessionMessage {
     pub content: String,
     pub msg_type: String,
     pub read: bool,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -433,10 +434,10 @@ pub struct ScheduledTask {
     pub project: String,
     pub task_group: String,
     pub use_worktree: bool,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub next_run_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub last_run_at: Option<UtcTimestamp>,
+    pub next_run_at: UtcTimestamp,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -459,9 +460,9 @@ pub struct RemoteDispatchRequest {
     pub result_session_id: Option<String>,
     pub result_action: Option<String>,
     pub error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub dispatched_at: Option<DateTime<Utc>>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub dispatched_at: Option<UtcTimestamp>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -525,7 +526,7 @@ pub struct FileActivityEntry {
     pub summary: String,
     pub diff_preview: Option<String>,
     pub patch_preview: Option<String>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -535,7 +536,7 @@ pub struct DecisionLogEntry {
     pub decision: String,
     pub alternatives: Vec<String>,
     pub reasoning: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -547,8 +548,8 @@ pub struct ContextGraphEntity {
     pub path: Option<String>,
     pub summary: String,
     pub metadata: BTreeMap<String, String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -563,7 +564,7 @@ pub struct ContextGraphRelation {
     pub to_entity_name: String,
     pub relation_type: String,
     pub summary: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -585,7 +586,7 @@ pub struct ContextGraphObservation {
     pub pinned: bool,
     pub summary: String,
     pub details: BTreeMap<String, String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,4 +1,6 @@
+use crate::timestamp::UtcTimestamp;
 use anyhow::{Context, Result};
+use jiff::SignedDuration;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -33,7 +35,7 @@ const DEFAULT_CONTEXT_GRAPH_OBSERVATION_RETENTION: usize = 12;
 pub struct PendingWorktreeRequest {
     pub session_id: String,
     pub repo_root: PathBuf,
-    pub _requested_at: chrono::DateTime<chrono::Utc>,
+    pub _requested_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,14 +45,14 @@ pub struct FileActivityOverlap {
     pub other_action: FileActivityAction,
     pub other_session_id: String,
     pub other_session_state: SessionState,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConnectorCheckpointSummary {
     pub connector_name: String,
     pub synced_sources: usize,
-    pub last_synced_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_synced_at: Option<UtcTimestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,31 +68,31 @@ pub struct ConflictIncident {
     pub second_action: FileActivityAction,
     pub strategy: String,
     pub summary: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub resolved_at: Option<UtcTimestamp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DaemonActivity {
-    pub last_dispatch_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_dispatch_at: Option<UtcTimestamp>,
     pub last_dispatch_routed: usize,
     pub last_dispatch_deferred: usize,
     pub last_dispatch_leads: usize,
     pub chronic_saturation_streak: usize,
-    pub last_recovery_dispatch_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_recovery_dispatch_at: Option<UtcTimestamp>,
     pub last_recovery_dispatch_routed: usize,
     pub last_recovery_dispatch_leads: usize,
-    pub last_rebalance_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_rebalance_at: Option<UtcTimestamp>,
     pub last_rebalance_rerouted: usize,
     pub last_rebalance_leads: usize,
-    pub last_auto_merge_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_auto_merge_at: Option<UtcTimestamp>,
     pub last_auto_merge_merged: usize,
     pub last_auto_merge_active_skipped: usize,
     pub last_auto_merge_conflicted_skipped: usize,
     pub last_auto_merge_dirty_skipped: usize,
     pub last_auto_merge_failed: usize,
-    pub last_auto_prune_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_auto_prune_at: Option<UtcTimestamp>,
     pub last_auto_prune_pruned: usize,
     pub last_auto_prune_active_skipped: usize,
 }
@@ -116,7 +118,7 @@ impl DaemonActivity {
             && (self.last_dispatch_deferred >= 2 || self.chronic_saturation_streak >= 3)
     }
 
-    pub fn chronic_saturation_cleared_at(&self) -> Option<&chrono::DateTime<chrono::Utc>> {
+    pub fn chronic_saturation_cleared_at(&self) -> Option<&UtcTimestamp> {
         if self.prefers_rebalance_first() {
             return None;
         }
@@ -132,7 +134,7 @@ impl DaemonActivity {
         }
     }
 
-    pub fn stabilized_after_recovery_at(&self) -> Option<&chrono::DateTime<chrono::Utc>> {
+    pub fn stabilized_after_recovery_at(&self) -> Option<&UtcTimestamp> {
         if self.last_dispatch_deferred != 0 {
             return None;
         }
@@ -900,7 +902,7 @@ impl StateStore {
             rusqlite::params![
                 state.to_string(),
                 pid.map(i64::from),
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id,
             ],
         )?;
@@ -940,7 +942,7 @@ impl StateStore {
              WHERE id = ?3",
             rusqlite::params![
                 state.to_string(),
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id,
             ],
         )?;
@@ -961,7 +963,7 @@ impl StateStore {
              WHERE id = ?3",
             rusqlite::params![
                 pid.map(i64::from),
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id,
             ],
         )?;
@@ -994,7 +996,7 @@ impl StateStore {
              WHERE id = ?3",
             rusqlite::params![
                 working_dir.to_string_lossy().to_string(),
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id
             ],
         )?;
@@ -1021,7 +1023,7 @@ impl StateStore {
                 worktree.path.to_string_lossy().to_string(),
                 worktree.branch,
                 worktree.base_branch,
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id
             ],
         )?;
@@ -1040,7 +1042,7 @@ impl StateStore {
             rusqlite::params![
                 session_id,
                 repo_root.to_string_lossy().to_string(),
-                chrono::Utc::now().to_rfc3339()
+                UtcTimestamp::now().to_rfc3339()
             ],
         )?;
         Ok(())
@@ -1080,9 +1082,8 @@ impl StateStore {
                 Ok(PendingWorktreeRequest {
                     session_id: row.get(0)?,
                     repo_root: PathBuf::from(row.get::<_, String>(1)?),
-                    _requested_at: chrono::DateTime::parse_from_rfc3339(&requested_at)
-                        .unwrap_or_default()
-                        .with_timezone(&chrono::Utc),
+                    _requested_at: UtcTimestamp::parse_from_rfc3339(&requested_at)
+                        .unwrap_or_default(),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1100,9 +1101,9 @@ impl StateStore {
         project: &str,
         task_group: &str,
         use_worktree: bool,
-        next_run_at: chrono::DateTime<chrono::Utc>,
+        next_run_at: UtcTimestamp,
     ) -> Result<ScheduledTask> {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         self.conn.execute(
             "INSERT INTO scheduled_tasks (
                 cron_expr,
@@ -1150,7 +1151,7 @@ impl StateStore {
 
     pub fn list_due_scheduled_tasks(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: UtcTimestamp,
         limit: usize,
     ) -> Result<Vec<ScheduledTask>> {
         let mut stmt = self.conn.prepare(
@@ -1192,8 +1193,8 @@ impl StateStore {
     pub fn record_scheduled_task_run(
         &self,
         schedule_id: i64,
-        last_run_at: chrono::DateTime<chrono::Utc>,
-        next_run_at: chrono::DateTime<chrono::Utc>,
+        last_run_at: UtcTimestamp,
+        next_run_at: UtcTimestamp,
     ) -> Result<()> {
         self.conn.execute(
             "UPDATE scheduled_tasks
@@ -1203,7 +1204,7 @@ impl StateStore {
                 schedule_id,
                 last_run_at.to_rfc3339(),
                 next_run_at.to_rfc3339(),
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
             ],
         )?;
         Ok(())
@@ -1226,7 +1227,7 @@ impl StateStore {
         source: &str,
         requester: Option<&str>,
     ) -> Result<RemoteDispatchRequest> {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         self.conn.execute(
             "INSERT INTO remote_dispatch_requests (
                 request_kind,
@@ -1329,7 +1330,7 @@ impl StateStore {
         result_session_id: Option<&str>,
         result_action: Option<&str>,
     ) -> Result<()> {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         self.conn.execute(
             "UPDATE remote_dispatch_requests
              SET status = 'dispatched',
@@ -1350,7 +1351,7 @@ impl StateStore {
     }
 
     pub fn record_remote_dispatch_failure(&self, request_id: i64, error: &str) -> Result<()> {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         self.conn.execute(
             "UPDATE remote_dispatch_requests
              SET status = 'failed',
@@ -1382,7 +1383,7 @@ impl StateStore {
                 metrics.files_changed,
                 metrics.duration_secs,
                 metrics.cost_usd,
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 session_id,
             ],
         )?;
@@ -1390,7 +1391,7 @@ impl StateStore {
     }
 
     pub fn refresh_session_durations(&self) -> Result<()> {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let mut stmt = self.conn.prepare(
             "SELECT id, state, created_at, updated_at, duration_secs
              FROM sessions",
@@ -1409,12 +1410,8 @@ impl StateStore {
 
         for (session_id, state_raw, created_raw, updated_raw, current_duration) in rows {
             let state = SessionState::from_db_value(&state_raw);
-            let created_at = chrono::DateTime::parse_from_rfc3339(&created_raw)
-                .unwrap_or_default()
-                .with_timezone(&chrono::Utc);
-            let updated_at = chrono::DateTime::parse_from_rfc3339(&updated_raw)
-                .unwrap_or_default()
-                .with_timezone(&chrono::Utc);
+            let created_at = UtcTimestamp::parse_from_rfc3339(&created_raw).unwrap_or_default();
+            let updated_at = UtcTimestamp::parse_from_rfc3339(&updated_raw).unwrap_or_default();
             let effective_end = match state {
                 SessionState::Pending
                 | SessionState::Running
@@ -1426,7 +1423,7 @@ impl StateStore {
             };
             let duration_secs = effective_end
                 .signed_duration_since(created_at)
-                .num_seconds()
+                .as_secs()
                 .max(0) as u64;
 
             if duration_secs != current_duration {
@@ -1441,7 +1438,7 @@ impl StateStore {
     }
 
     pub fn touch_heartbeat(&self, session_id: &str) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         let updated = self.conn.execute(
             "UPDATE sessions SET last_heartbeat_at = ?1 WHERE id = ?2",
             rusqlite::params![now, session_id],
@@ -1638,7 +1635,7 @@ impl StateStore {
             let file_events_json =
                 serde_json::to_string(&file_events).unwrap_or_else(|_| "[]".to_string());
             let timestamp = if row.timestamp.trim().is_empty() {
-                chrono::Utc::now().to_rfc3339()
+                UtcTimestamp::now().to_rfc3339()
             } else {
                 row.timestamp
             };
@@ -1874,7 +1871,7 @@ impl StateStore {
                  updated_at = ?1,
                  last_heartbeat_at = ?1
              WHERE id = ?2",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), session_id],
+            rusqlite::params![UtcTimestamp::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
@@ -1926,17 +1923,12 @@ impl StateStore {
                     state,
                     pid: row.get::<_, Option<u32>>(7)?,
                     worktree,
-                    created_at: chrono::DateTime::parse_from_rfc3339(&created_str)
-                        .unwrap_or_default()
-                        .with_timezone(&chrono::Utc),
-                    updated_at: chrono::DateTime::parse_from_rfc3339(&updated_str)
-                        .unwrap_or_default()
-                        .with_timezone(&chrono::Utc),
-                    last_heartbeat_at: chrono::DateTime::parse_from_rfc3339(&heartbeat_str)
+                    created_at: UtcTimestamp::parse_from_rfc3339(&created_str).unwrap_or_default(),
+                    updated_at: UtcTimestamp::parse_from_rfc3339(&updated_str).unwrap_or_default(),
+                    last_heartbeat_at: UtcTimestamp::parse_from_rfc3339(&heartbeat_str)
                         .unwrap_or_else(|_| {
-                            chrono::DateTime::parse_from_rfc3339(&updated_str).unwrap_or_default()
-                        })
-                        .with_timezone(&chrono::Utc),
+                            UtcTimestamp::parse_from_rfc3339(&updated_str).unwrap_or_default()
+                        }),
                     metrics: SessionMetrics {
                         input_tokens: row.get(11)?,
                         output_tokens: row.get(12)?,
@@ -2045,7 +2037,13 @@ impl StateStore {
         self.conn.execute(
             "INSERT INTO messages (from_session, to_session, content, msg_type, timestamp)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![from, to, content, msg_type, chrono::Utc::now().to_rfc3339()],
+            rusqlite::params![
+                from,
+                to,
+                content,
+                msg_type,
+                UtcTimestamp::now().to_rfc3339()
+            ],
         )?;
         self.sync_context_graph_message(from, to, content, msg_type)?;
         Ok(())
@@ -2075,9 +2073,7 @@ impl StateStore {
                     content: row.get(3)?,
                     msg_type: row.get(4)?,
                     read: row.get::<_, i64>(5)? != 0,
-                    timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp)
-                        .unwrap_or_default()
-                        .with_timezone(&chrono::Utc),
+                    timestamp: UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2110,9 +2106,7 @@ impl StateStore {
                     content: row.get(3)?,
                     msg_type: row.get(4)?,
                     read: row.get::<_, i64>(5)? != 0,
-                    timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp)
-                        .unwrap_or_default()
-                        .with_timezone(&chrono::Utc),
+                    timestamp: UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2174,9 +2168,7 @@ impl StateStore {
                 content: row.get(3)?,
                 msg_type: row.get(4)?,
                 read: row.get::<_, i64>(5)? != 0,
-                timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp)
-                    .unwrap_or_default()
-                    .with_timezone(&chrono::Utc),
+                timestamp: UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default(),
             })
         })?;
 
@@ -2202,9 +2194,7 @@ impl StateStore {
                         content: row.get(3)?,
                         msg_type: row.get(4)?,
                         read: row.get::<_, i64>(5)? != 0,
-                        timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp)
-                            .unwrap_or_default()
-                            .with_timezone(&chrono::Utc),
+                        timestamp: UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default(),
                     })
                 },
             )
@@ -2234,9 +2224,7 @@ impl StateStore {
                 content: row.get(3)?,
                 msg_type: row.get(4)?,
                 read: row.get::<_, i64>(5)? != 0,
-                timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp)
-                    .unwrap_or_default()
-                    .with_timezone(&chrono::Utc),
+                timestamp: UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default(),
             })
         })?;
 
@@ -2352,7 +2340,7 @@ impl StateStore {
         alternatives: &[String],
         reasoning: &str,
     ) -> Result<DecisionLogEntry> {
-        let timestamp = chrono::Utc::now();
+        let timestamp = UtcTimestamp::now();
         let alternatives_json = serde_json::to_string(alternatives)
             .context("Failed to serialize decision alternatives")?;
 
@@ -2501,7 +2489,7 @@ impl StateStore {
         let entity_key = context_graph_entity_key(entity_type, name, normalized_path);
         let metadata_json = serde_json::to_string(metadata)
             .context("Failed to serialize context graph metadata")?;
-        let timestamp = chrono::Utc::now().to_rfc3339();
+        let timestamp = UtcTimestamp::now().to_rfc3339();
 
         self.conn.execute(
             "INSERT INTO context_graph_entities (
@@ -2643,7 +2631,7 @@ impl StateStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         let mut entries = candidates
             .into_iter()
             .filter_map(
@@ -2780,7 +2768,7 @@ impl StateStore {
             ));
         }
 
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         let details_json = serde_json::to_string(details)?;
         self.conn.execute(
             "INSERT INTO context_graph_observations (
@@ -2924,7 +2912,7 @@ impl StateStore {
         source_path: &str,
         source_signature: &str,
     ) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO context_graph_connector_checkpoints (
                 connector_name, source_path, source_signature, updated_at
@@ -3068,7 +3056,7 @@ impl StateStore {
             ));
         }
         let summary = summary.trim();
-        let timestamp = chrono::Utc::now().to_rfc3339();
+        let timestamp = UtcTimestamp::now().to_rfc3339();
 
         self.conn.execute(
             "INSERT INTO context_graph_relations (
@@ -3153,11 +3141,10 @@ impl StateStore {
                 [],
                 |row| {
                     let parse_ts =
-                        |value: Option<String>| -> rusqlite::Result<Option<chrono::DateTime<chrono::Utc>>> {
+                        |value: Option<String>| -> rusqlite::Result<Option<UtcTimestamp>> {
                             value
                                 .map(|raw| {
-                                    chrono::DateTime::parse_from_rfc3339(&raw)
-                                        .map(|ts| ts.with_timezone(&chrono::Utc))
+                                    UtcTimestamp::parse_from_rfc3339(&raw)
                                         .map_err(|err| {
                                             rusqlite::Error::FromSqlConversionFailure(
                                                 0,
@@ -3214,7 +3201,7 @@ impl StateStore {
                  END
              WHERE id = 1",
             rusqlite::params![
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 routed as i64,
                 deferred as i64,
                 leads as i64
@@ -3232,7 +3219,11 @@ impl StateStore {
                  last_recovery_dispatch_leads = ?3,
                  chronic_saturation_streak = 0
              WHERE id = 1",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), routed as i64, leads as i64],
+            rusqlite::params![
+                UtcTimestamp::now().to_rfc3339(),
+                routed as i64,
+                leads as i64
+            ],
         )?;
 
         Ok(())
@@ -3246,7 +3237,7 @@ impl StateStore {
                  last_rebalance_leads = ?3
              WHERE id = 1",
             rusqlite::params![
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 rerouted as i64,
                 leads as i64
             ],
@@ -3273,7 +3264,7 @@ impl StateStore {
                  last_auto_merge_failed = ?6
              WHERE id = 1",
             rusqlite::params![
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 merged as i64,
                 active_skipped as i64,
                 conflicted_skipped as i64,
@@ -3297,7 +3288,7 @@ impl StateStore {
                  last_auto_prune_active_skipped = ?3
              WHERE id = 1",
             rusqlite::params![
-                chrono::Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
                 pruned as i64,
                 active_skipped as i64,
             ],
@@ -3331,7 +3322,7 @@ impl StateStore {
         stream: OutputStream,
         line: &str,
     ) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
 
         self.conn.execute(
             "INSERT INTO session_output (session_id, stream, line, timestamp)
@@ -3357,7 +3348,7 @@ impl StateStore {
              SET updated_at = ?1,
                  last_heartbeat_at = ?1
              WHERE id = ?2",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), session_id],
+            rusqlite::params![UtcTimestamp::now().to_rfc3339(), session_id],
         )?;
 
         Ok(())
@@ -3558,9 +3549,7 @@ impl StateStore {
             file_paths_json,
         ) in rows
         {
-            let occurred_at = chrono::DateTime::parse_from_rfc3339(&timestamp)
-                .unwrap_or_default()
-                .with_timezone(&chrono::Utc);
+            let occurred_at = UtcTimestamp::parse_from_rfc3339(&timestamp).unwrap_or_default();
             let summary = if output_summary.trim().is_empty() {
                 input_summary
             } else {
@@ -3696,7 +3685,7 @@ impl StateStore {
         strategy: &str,
         summary: &str,
     ) -> Result<ConflictIncident> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO conflict_incidents (
                  conflict_key, path, first_session_id, second_session_id,
@@ -3749,7 +3738,7 @@ impl StateStore {
         active_keys: &HashSet<String>,
     ) -> Result<usize> {
         let open = self.list_open_conflict_incidents(512)?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         let mut resolved = 0;
 
         for incident in open {
@@ -3957,19 +3946,14 @@ fn map_remote_dispatch_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<Remo
     })
 }
 
-fn parse_timestamp_column(
-    value: String,
-    index: usize,
-) -> rusqlite::Result<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(&value)
-        .map(|value| value.with_timezone(&chrono::Utc))
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })
+fn parse_timestamp_column(value: String, index: usize) -> rusqlite::Result<UtcTimestamp> {
+    UtcTimestamp::parse_from_rfc3339(&value).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
 
 fn parse_file_activity_action(value: &str) -> Option<FileActivityAction> {
@@ -4049,15 +4033,9 @@ fn map_decision_log_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<DecisionL
         rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
     })?;
     let timestamp = row.get::<_, String>(5)?;
-    let timestamp = chrono::DateTime::parse_from_rfc3339(&timestamp)
-        .map(|value| value.with_timezone(&chrono::Utc))
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                5,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?;
+    let timestamp = UtcTimestamp::parse_from_rfc3339(&timestamp).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error))
+    })?;
 
     Ok(DecisionLogEntry {
         id: row.get(0)?,
@@ -4186,16 +4164,16 @@ fn context_graph_recall_score(
     observation_count: usize,
     max_observation_priority: ContextObservationPriority,
     has_pinned_observation: bool,
-    updated_at: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    updated_at: UtcTimestamp,
+    now: UtcTimestamp,
 ) -> u64 {
     let recency_bonus = {
         let age = now.signed_duration_since(updated_at);
-        if age <= chrono::Duration::hours(1) {
+        if age <= SignedDuration::from_hours(1) {
             9
-        } else if age <= chrono::Duration::hours(24) {
+        } else if age <= SignedDuration::from_hours(24) {
             6
-        } else if age <= chrono::Duration::days(7) {
+        } else if age <= SignedDuration::from_hours(7 * 24) {
             3
         } else {
             0
@@ -4210,19 +4188,14 @@ fn context_graph_recall_score(
         + recency_bonus
 }
 
-fn parse_store_timestamp(
-    raw: String,
-    column: usize,
-) -> rusqlite::Result<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(&raw)
-        .map(|value| value.with_timezone(&chrono::Utc))
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                column,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })
+fn parse_store_timestamp(raw: String, column: usize) -> rusqlite::Result<UtcTimestamp> {
+    UtcTimestamp::parse_from_rfc3339(&raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
 
 fn context_graph_entity_key(entity_type: &str, name: &str, path: Option<&str>) -> String {
@@ -4263,7 +4236,6 @@ fn overlap_state_priority(state: &SessionState) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration as ChronoDuration, Utc};
     use std::fs;
 
     struct TestDir {
@@ -4290,7 +4262,7 @@ mod tests {
     }
 
     fn build_session(id: &str, state: SessionState) -> Session {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         Session {
             id: id.to_string(),
             task: "task".to_string(),
@@ -4301,7 +4273,7 @@ mod tests {
             state,
             pid: None,
             worktree: None,
-            created_at: now - ChronoDuration::minutes(1),
+            created_at: now - SignedDuration::from_mins(1),
             updated_at: now,
             last_heartbeat_at: now,
             metrics: SessionMetrics::default(),
@@ -4409,7 +4381,7 @@ mod tests {
             );
             ",
         )?;
-        let now = Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339();
         conn.execute(
             "INSERT INTO sessions (
                 id, task, project, task_group, agent_type, working_dir, state, pid,
@@ -4450,7 +4422,7 @@ mod tests {
     fn insert_session_preserves_custom_harness_label_for_unknown_agent_types() -> Result<()> {
         let tempdir = TestDir::new("store-custom-harness-label")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "sess-custom".to_string(),
@@ -4480,7 +4452,7 @@ mod tests {
     fn session_profile_round_trips_with_launch_settings() -> Result<()> {
         let tempdir = TestDir::new("store-session-profile")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4540,7 +4512,7 @@ mod tests {
     fn sync_cost_tracker_metrics_aggregates_usage_into_sessions() -> Result<()> {
         let tempdir = TestDir::new("store-cost-metrics")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4587,7 +4559,7 @@ mod tests {
     fn sync_tool_activity_metrics_aggregates_usage_and_logs() -> Result<()> {
         let tempdir = TestDir::new("store-tool-activity")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4668,7 +4640,7 @@ mod tests {
     fn list_file_activity_expands_logged_file_paths() -> Result<()> {
         let tempdir = TestDir::new("store-file-activity")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4715,7 +4687,7 @@ mod tests {
     fn list_file_activity_preserves_diff_and_patch_previews() -> Result<()> {
         let tempdir = TestDir::new("store-file-activity-diffs")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4765,7 +4737,7 @@ mod tests {
     fn list_file_overlaps_reports_other_active_sessions_sharing_paths() -> Result<()> {
         let tempdir = TestDir::new("store-file-overlaps")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4842,7 +4814,7 @@ mod tests {
     fn conflict_incidents_upsert_and_resolve() -> Result<()> {
         let tempdir = TestDir::new("store-conflict-incidents")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         for id in ["session-a", "session-b"] {
             db.insert_session(&Session {
@@ -4938,7 +4910,7 @@ mod tests {
     fn insert_and_list_decisions_for_session() -> Result<()> {
         let tempdir = TestDir::new("store-decisions")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -4993,7 +4965,7 @@ mod tests {
     fn list_recent_decisions_across_sessions_returns_latest_subset_in_order() -> Result<()> {
         let tempdir = TestDir::new("store-decisions-all")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         for session_id in ["session-a", "session-b", "session-c"] {
             db.insert_session(&Session {
@@ -5037,7 +5009,7 @@ mod tests {
     fn upsert_and_filter_context_graph_entities() -> Result<()> {
         let tempdir = TestDir::new("store-context-entities")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5104,7 +5076,7 @@ mod tests {
     fn add_and_list_context_observations() -> Result<()> {
         let tempdir = TestDir::new("store-context-observations")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5159,7 +5131,7 @@ mod tests {
     fn compact_context_graph_prunes_duplicate_and_overflow_observations() -> Result<()> {
         let tempdir = TestDir::new("store-context-compaction")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5204,7 +5176,7 @@ mod tests {
                     ContextObservationPriority::Normal.as_db_value(),
                     summary,
                     "{}",
-                    chrono::Utc::now().to_rfc3339(),
+                    UtcTimestamp::now().to_rfc3339(),
                 ],
             )?;
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -5230,7 +5202,7 @@ mod tests {
     fn add_context_observation_auto_compacts_entity_history() -> Result<()> {
         let tempdir = TestDir::new("store-context-auto-compaction")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5286,7 +5258,7 @@ mod tests {
     fn recall_context_entities_ranks_matching_entities() -> Result<()> {
         let tempdir = TestDir::new("store-context-recall")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5394,7 +5366,7 @@ mod tests {
     fn compact_context_graph_preserves_pinned_observations() -> Result<()> {
         let tempdir = TestDir::new("store-context-pinned-observations")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5461,7 +5433,7 @@ mod tests {
     fn set_context_observation_pinned_updates_existing_observation() -> Result<()> {
         let tempdir = TestDir::new("store-context-pin-toggle")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5541,8 +5513,8 @@ mod tests {
     fn scheduled_tasks_round_trip_and_advance_runs() -> Result<()> {
         let tempdir = TestDir::new("store-scheduled-tasks")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
-        let due_next_run = now - ChronoDuration::minutes(1);
+        let now = UtcTimestamp::now();
+        let due_next_run = now - SignedDuration::from_mins(1);
 
         let inserted = db.insert_scheduled_task(
             "*/15 * * * *",
@@ -5565,7 +5537,7 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, inserted.id);
 
-        let advanced_next_run = now + ChronoDuration::minutes(15);
+        let advanced_next_run = now + SignedDuration::from_mins(15);
         db.record_scheduled_task_run(inserted.id, now, advanced_next_run)?;
 
         let refreshed = db
@@ -5584,7 +5556,7 @@ mod tests {
     fn context_graph_detail_includes_incoming_and_outgoing_relations() -> Result<()> {
         let tempdir = TestDir::new("store-context-relations")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5667,7 +5639,7 @@ mod tests {
     fn insert_decision_automatically_upserts_context_graph_entity() -> Result<()> {
         let tempdir = TestDir::new("store-context-decision-auto")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5724,7 +5696,7 @@ mod tests {
     fn sync_tool_activity_metrics_automatically_upserts_file_entities() -> Result<()> {
         let tempdir = TestDir::new("store-context-file-auto")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5783,7 +5755,7 @@ mod tests {
     fn sync_context_graph_history_backfills_existing_activity() -> Result<()> {
         let tempdir = TestDir::new("store-context-backfill")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5881,7 +5853,7 @@ mod tests {
     fn refresh_session_durations_updates_running_and_terminal_sessions() -> Result<()> {
         let tempdir = TestDir::new("store-duration-metrics")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "running-1".to_string(),
@@ -5893,9 +5865,9 @@ mod tests {
             state: SessionState::Running,
             pid: Some(1234),
             worktree: None,
-            created_at: now - ChronoDuration::seconds(95),
-            updated_at: now - ChronoDuration::seconds(1),
-            last_heartbeat_at: now - ChronoDuration::seconds(1),
+            created_at: now - SignedDuration::from_secs(95),
+            updated_at: now - SignedDuration::from_secs(1),
+            last_heartbeat_at: now - SignedDuration::from_secs(1),
             metrics: SessionMetrics::default(),
         })?;
         db.insert_session(&Session {
@@ -5908,9 +5880,9 @@ mod tests {
             state: SessionState::Completed,
             pid: None,
             worktree: None,
-            created_at: now - ChronoDuration::seconds(80),
-            updated_at: now - ChronoDuration::seconds(5),
-            last_heartbeat_at: now - ChronoDuration::seconds(5),
+            created_at: now - SignedDuration::from_secs(80),
+            updated_at: now - SignedDuration::from_secs(5),
+            last_heartbeat_at: now - SignedDuration::from_secs(5),
             metrics: SessionMetrics::default(),
         })?;
 
@@ -5933,7 +5905,7 @@ mod tests {
     fn touch_heartbeat_updates_last_heartbeat_timestamp() -> Result<()> {
         let tempdir = TestDir::new("store-touch-heartbeat")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now() - ChronoDuration::seconds(30);
+        let now = UtcTimestamp::now() - SignedDuration::from_secs(30);
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -5965,7 +5937,7 @@ mod tests {
     fn append_output_line_keeps_latest_buffer_window() -> Result<()> {
         let tempdir = TestDir::new("store-output")?;
         let db = StateStore::open(&tempdir.path().join("state.db"))?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: "session-1".to_string(),
@@ -6200,7 +6172,7 @@ mod tests {
 
     #[test]
     fn daemon_activity_detects_rebalance_first_mode() {
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
 
         let clear = DaemonActivity::default();
         assert!(!clear.prefers_rebalance_first());
@@ -6252,7 +6224,7 @@ mod tests {
         assert!(escalated.operator_escalation_required());
 
         let recovered = DaemonActivity {
-            last_recovery_dispatch_at: Some(now + chrono::Duration::seconds(1)),
+            last_recovery_dispatch_at: Some(now + SignedDuration::from_secs(1)),
             last_recovery_dispatch_routed: 1,
             chronic_saturation_streak: 0,
             ..unresolved
@@ -6266,7 +6238,7 @@ mod tests {
         assert!(recovered.stabilized_after_recovery_at().is_none());
 
         let stabilized = DaemonActivity {
-            last_dispatch_at: Some(now + chrono::Duration::seconds(2)),
+            last_dispatch_at: Some(now + SignedDuration::from_secs(2)),
             last_dispatch_routed: 2,
             last_dispatch_deferred: 0,
             last_dispatch_leads: 1,

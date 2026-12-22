@@ -1,3 +1,4 @@
+use crate::timestamp::UtcTimestamp;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -49,13 +50,11 @@ impl OutputLine {
     }
 
     pub fn with_current_timestamp(stream: OutputStream, text: impl Into<String>) -> Self {
-        Self::new(stream, text, chrono::Utc::now().to_rfc3339())
+        Self::new(stream, text, UtcTimestamp::now().to_rfc3339())
     }
 
-    pub fn occurred_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        chrono::DateTime::parse_from_rfc3339(&self.timestamp)
-            .ok()
-            .map(|timestamp| timestamp.with_timezone(&chrono::Utc))
+    pub fn occurred_at(&self) -> Option<UtcTimestamp> {
+        UtcTimestamp::parse_from_rfc3339(&self.timestamp).ok()
     }
 }
 

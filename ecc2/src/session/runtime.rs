@@ -253,7 +253,6 @@ mod tests {
     use std::env;
 
     use anyhow::Result;
-    use chrono::Utc;
     use tokio::process::Command;
     use uuid::Uuid;
 
@@ -261,13 +260,14 @@ mod tests {
     use crate::session::output::{SessionOutputStore, OUTPUT_BUFFER_LIMIT};
     use crate::session::store::StateStore;
     use crate::session::{Session, SessionMetrics, SessionState};
+    use crate::timestamp::UtcTimestamp;
 
     #[tokio::test]
     async fn capture_command_output_persists_lines_and_events() -> Result<()> {
         let db_path = env::temp_dir().join(format!("ecc2-runtime-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
         let session_id = "session-1".to_string();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: session_id.clone(),
@@ -335,7 +335,7 @@ mod tests {
         let db_path = env::temp_dir().join(format!("ecc2-runtime-heartbeat-{}.db", Uuid::new_v4()));
         let db = StateStore::open(&db_path)?;
         let session_id = "session-heartbeat".to_string();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         db.insert_session(&Session {
             id: session_id.clone(),
